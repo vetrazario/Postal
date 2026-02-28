@@ -1,27 +1,29 @@
-FROM node:18-alpine
+FROM node:18-alpine AS builder
 
-# Install build dependencies and netcat for healthcheck
-RUN apk add --no-cache python3 make g++ netcat-openbsd
+# Build dependencies (needed for bcrypt native addon)
+RUN apk add --no-cache python3 make g++
 
-# Create app directory
 WORKDIR /app
 
-# Copy package files
 COPY package*.json ./
 
-# Install dependencies
-RUN npm install --production
+RUN npm ci --production
 
-# Copy application files
+# ---- Production ----
+FROM node:18-alpine
+
+RUN apk add --no-cache netcat-openbsd
+
+WORKDIR /app
+
+# Copy only node_modules and app code (no build tools)
+COPY --from=builder /app/node_modules ./node_modules
 COPY . .
 
-# Create logs directory
 RUN mkdir -p /app/logs && chmod 777 /app/logs
 
-# Expose SMTP port
 EXPOSE 587
 
-# Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
   CMD nc -z localhost 587 || exit 1
 
@@ -32,5 +34,7 @@ RUN addgroup -g 1001 -S smtprelay && \
 
 USER smtprelay
 
-# Start server
+# Reduce Node.js memory footprint
+ENV NODE_OPTIONS="--max-old-space-size=128"
+
 CMD ["node", "server.js"]

@@ -40,23 +40,30 @@ module Dashboard
       start_time = date.beginning_of_day
       end_time = date.end_of_day
 
+      # Single query: group by hour and status (replaces 24*5 = 120 queries)
+      status_by_hour = EmailLog.where(created_at: start_time..end_time)
+                               .group("EXTRACT(HOUR FROM created_at)::integer", :status)
+                               .count
+
+      # Batch opens/clicks by hour (2 queries instead of 48)
+      opens_by_hour = EmailOpen.joins(:email_log)
+                               .where(email_logs: { created_at: start_time..end_time })
+                               .group("EXTRACT(HOUR FROM email_opens.opened_at)::integer")
+                               .count
+      clicks_by_hour = EmailClick.joins(:email_log)
+                                 .where(email_logs: { created_at: start_time..end_time })
+                                 .group("EXTRACT(HOUR FROM email_clicks.clicked_at)::integer")
+                                 .count
+
       hourly_data = (0..23).map do |hour|
-        hour_start = start_time + hour.hours
-        hour_end = hour_start + 1.hour
-
-        logs = EmailLog.where(created_at: hour_start...hour_end)
-
-        log_ids = logs.ids
         {
           hour: hour,
-          label: hour_start.strftime('%H:%M'),
-          sent: logs.where(status: 'sent').count,
-          delivered: logs.where(status: 'delivered').count,
-          bounced: logs.where(status: 'bounced').count,
-          opened: EmailOpen.where(email_log_id: log_ids, opened_at: hour_start...hour_end).count +
-                  TrackingEvent.where(email_log_id: log_ids, event_type: 'open', created_at: hour_start...hour_end).count,
-          clicked: EmailClick.where(email_log_id: log_ids, clicked_at: hour_start...hour_end).count +
-                   TrackingEvent.where(email_log_id: log_ids, event_type: 'click', created_at: hour_start...hour_end).count
+          label: (start_time + hour.hours).strftime('%H:%M'),
+          sent: status_by_hour[[hour, 'sent']] || 0,
+          delivered: status_by_hour[[hour, 'delivered']] || 0,
+          bounced: status_by_hour[[hour, 'bounced']] || 0,
+          opened: opens_by_hour[hour] || 0,
+          clicked: clicks_by_hour[hour] || 0
         }
       end
 
@@ -68,22 +75,31 @@ module Dashboard
       start_date = days.days.ago.beginning_of_day
       end_date = Time.current.end_of_day
 
+      # Single query: group by date and status (replaces 30*6 = 180 queries)
+      status_by_day = EmailLog.where(created_at: start_date..end_date)
+                              .group("created_at::date", :status)
+                              .count
+
+      opens_by_day = EmailOpen.joins(:email_log)
+                              .where(email_logs: { created_at: start_date..end_date })
+                              .group("email_opens.opened_at::date")
+                              .count
+      clicks_by_day = EmailClick.joins(:email_log)
+                                .where(email_logs: { created_at: start_date..end_date })
+                                .group("email_clicks.clicked_at::date")
+                                .count
+
       daily_data = (0...days).map do |offset|
-        day_start = start_date + offset.days
-        day_end = day_start.end_of_day
-
-        logs = EmailLog.where(created_at: day_start..day_end)
-        log_ids = logs.ids
-
+        day = (start_date + offset.days).to_date
         {
-          date: day_start.to_date.iso8601,
-          label: day_start.strftime('%b %d'),
-          sent: logs.where(status: 'sent').count,
-          delivered: logs.where(status: 'delivered').count,
-          bounced: logs.where(status: 'bounced').count,
-          failed: logs.where(status: 'failed').count,
-          opened: EmailOpen.where(email_log_id: log_ids).count + TrackingEvent.where(email_log_id: log_ids, event_type: 'open').count,
-          clicked: EmailClick.where(email_log_id: log_ids).count + TrackingEvent.where(email_log_id: log_ids, event_type: 'click').count
+          date: day.iso8601,
+          label: day.strftime('%b %d'),
+          sent: status_by_day[[day, 'sent']] || 0,
+          delivered: status_by_day[[day, 'delivered']] || 0,
+          bounced: status_by_day[[day, 'bounced']] || 0,
+          failed: status_by_day[[day, 'failed']] || 0,
+          opened: opens_by_day[day] || 0,
+          clicked: clicks_by_day[day] || 0
         }
       end
 
@@ -91,7 +107,7 @@ module Dashboard
     end
 
     def campaigns
-      # Get unique campaign IDs with statistics
+      # Get unique campaign IDs with statistics (single query)
       campaign_stats = EmailLog.group(:campaign_id).select(
         :campaign_id,
         'COUNT(*) as total_sent',
@@ -102,16 +118,28 @@ module Dashboard
         'MAX(created_at) as last_sent'
       ).order('total_sent DESC').limit(50)
 
-      campaigns_data = campaign_stats.map do |stat|
-        email_log_ids = EmailLog.where(campaign_id: stat.campaign_id).pluck(:id)
+      campaign_ids = campaign_stats.map(&:campaign_id)
 
-        opens = EmailOpen.where(email_log_id: email_log_ids).count + TrackingEvent.where(email_log_id: email_log_ids, event_type: 'open').count
-        clicks = EmailClick.where(email_log_id: email_log_ids).count + TrackingEvent.where(email_log_id: email_log_ids, event_type: 'click').count
-        unique_opens = (EmailOpen.where(email_log_id: email_log_ids).distinct.pluck(:email_log_id) +
-                       TrackingEvent.where(email_log_id: email_log_ids, event_type: 'open').distinct.pluck(:email_log_id)).uniq.size
+      # Batch-load opens/clicks for all campaigns at once (3 queries instead of N*6)
+      opens_by_campaign = EmailOpen.where(campaign_id: campaign_ids)
+                                   .group(:campaign_id)
+                                   .count
+      clicks_by_campaign = EmailClick.where(campaign_id: campaign_ids)
+                                     .group(:campaign_id)
+                                     .count
+      unique_opens_by_campaign = EmailOpen.where(campaign_id: campaign_ids)
+                                         .group(:campaign_id)
+                                         .distinct
+                                         .count(:email_log_id)
+
+      campaigns_data = campaign_stats.map do |stat|
+        cid = stat.campaign_id
+        opens = opens_by_campaign[cid] || 0
+        clicks = clicks_by_campaign[cid] || 0
+        unique_opens = unique_opens_by_campaign[cid] || 0
 
         {
-          campaign_id: stat.campaign_id,
+          campaign_id: cid,
           total_sent: stat.total_sent,
           delivered: stat.delivered,
           bounced: stat.bounced,
@@ -132,17 +160,22 @@ module Dashboard
     private
 
     def overview_statistics
-      open_log_ids = EmailOpen.distinct.pluck(:email_log_id) + TrackingEvent.where(event_type: 'open').distinct.pluck(:email_log_id)
+      # Single query for status counts (replaces 4 separate COUNT queries)
+      status_counts = EmailLog.group(:status).count
+
+      # Count unique opens in SQL (replaces loading all IDs into memory)
+      unique_opens = EmailOpen.distinct.count(:email_log_id)
+
       {
-        total_sent: EmailLog.count,
-        total_delivered: EmailLog.where(status: 'delivered').count,
-        total_bounced: EmailLog.where(status: 'bounced').count,
-        total_failed: EmailLog.where(status: 'failed').count,
-        total_opens: EmailOpen.count + TrackingEvent.where(event_type: 'open').count,
-        total_clicks: EmailClick.count + TrackingEvent.where(event_type: 'click').count,
-        unique_opens: open_log_ids.uniq.size,
-        unique_recipients: EmailLog.select(:recipient_masked).distinct.count,
-        total_campaigns: EmailLog.select(:campaign_id).distinct.count
+        total_sent: status_counts.values.sum,
+        total_delivered: status_counts['delivered'] || 0,
+        total_bounced: status_counts['bounced'] || 0,
+        total_failed: status_counts['failed'] || 0,
+        total_opens: EmailOpen.count,
+        total_clicks: EmailClick.count,
+        unique_opens: unique_opens,
+        unique_recipients: EmailLog.distinct.count(:recipient_masked),
+        total_campaigns: EmailLog.distinct.count(:campaign_id)
       }
     end
 
@@ -541,30 +574,37 @@ module Dashboard
     end
 
     def load_campaign_stats(campaign_id)
-      logs = EmailLog.where(campaign_id: campaign_id)
-      return nil if logs.empty?
+      # Single grouped query for status counts (replaces 4 separate COUNT queries)
+      status_counts = EmailLog.where(campaign_id: campaign_id)
+                              .group(:status)
+                              .select(:status, 'COUNT(*) as cnt', 'MIN(created_at) as min_at', 'MAX(created_at) as max_at')
+                              .index_by(&:status)
+      return nil if status_counts.empty?
 
-      delivered = logs.where(status: 'delivered').count
-      bounced = logs.where(status: 'bounced').count
-      failed = logs.where(status: 'failed').count
+      total_sent = status_counts.values.sum { |s| s.cnt }
+      delivered = status_counts['delivered']&.cnt || 0
+      bounced = status_counts['bounced']&.cnt || 0
+      failed = status_counts['failed']&.cnt || 0
 
-      log_ids = logs.ids
-      opens = EmailOpen.where(email_log_id: log_ids).count + TrackingEvent.where(email_log_id: log_ids, event_type: 'open').count
-      clicks = EmailClick.where(email_log_id: log_ids).count + TrackingEvent.where(email_log_id: log_ids, event_type: 'click').count
+      opens = EmailOpen.where(campaign_id: campaign_id).count
+      clicks = EmailClick.where(campaign_id: campaign_id).count
+
+      started_at = status_counts.values.map(&:min_at).compact.min
+      ended_at = status_counts.values.map(&:max_at).compact.max
 
       {
-        total_sent: logs.count,
+        total_sent: total_sent,
         delivered: delivered,
         bounced: bounced,
         failed: failed,
         opens: opens,
         clicks: clicks,
-        delivery_rate: logs.count > 0 ? (delivered.to_f / logs.count * 100).round(1) : 0,
-        bounce_rate: logs.count > 0 ? (bounced.to_f / logs.count * 100).round(1) : 0,
+        delivery_rate: total_sent > 0 ? (delivered.to_f / total_sent * 100).round(1) : 0,
+        bounce_rate: total_sent > 0 ? (bounced.to_f / total_sent * 100).round(1) : 0,
         open_rate: delivered > 0 ? (opens.to_f / delivered * 100).round(1) : 0,
         click_rate: delivered > 0 ? (clicks.to_f / delivered * 100).round(1) : 0,
-        started_at: logs.minimum(:created_at),
-        ended_at: logs.maximum(:created_at)
+        started_at: started_at,
+        ended_at: ended_at
       }
     end
   end

@@ -11,31 +11,29 @@ class UpdateCampaignStatsJob < ApplicationJob
     case event_type
     when 'open'
       stats.increment_opened
-      
-      # Обновить уникальные открытия (пересчитываем всегда для точности)
-      unique_opens = TrackingEvent
-        .joins(:email_log)
-        .where(email_logs: { campaign_id: campaign_id }, event_type: 'open')
-        .distinct
-        .count(:email_log_id)
-      
-      stats.update_column(:unique_opened, unique_opens)
-      
+
+      # Check uniqueness only for this specific email_log (O(1) instead of O(n))
+      if email_log_id.present?
+        already_opened = TrackingEvent
+          .where(email_log_id: email_log_id, event_type: 'open')
+          .where.not(id: TrackingEvent.where(email_log_id: email_log_id, event_type: 'open').order(:id).limit(1).select(:id))
+          .exists?
+        stats.increment!(:unique_opened) unless already_opened
+      end
+
     when 'click'
       stats.increment_clicked
-      
-      # Обновить уникальные клики (пересчитываем всегда для точности)
-      unique_clicks = TrackingEvent
-        .joins(:email_log)
-        .where(email_logs: { campaign_id: campaign_id }, event_type: 'click')
-        .distinct
-        .count(:email_log_id)
-      
-      stats.update_column(:unique_clicked, unique_clicks)
-      
+
+      if email_log_id.present?
+        already_clicked = TrackingEvent
+          .where(email_log_id: email_log_id, event_type: 'click')
+          .where.not(id: TrackingEvent.where(email_log_id: email_log_id, event_type: 'click').order(:id).limit(1).select(:id))
+          .exists?
+        stats.increment!(:unique_clicked) unless already_clicked
+      end
+
     when 'unsubscribe'
-      # Можно добавить счетчик для unsubscribes если нужно
-      Rails.logger.info "Unsubscribe event for campaign #{campaign_id}"
+      stats.increment_unsubscribed
     end
     
     Rails.logger.info "Updated stats for campaign #{campaign_id}: #{event_type}"

@@ -203,17 +203,14 @@ class Api::V1::WebhooksController < Api::V1::ApplicationController
   def push_to_ams_open_clicks_buffer(email_log, url)
     return unless email_log.campaign_id.present?
 
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://redis:6379/0'))
-    # Set — уникальность по (email, url)
-    redis.sadd(
-      "ams_open_clicks:#{email_log.campaign_id}",
-      { email: email_log.recipient, url: url }.to_json
-    )
-    redis.expire("ams_open_clicks:#{email_log.campaign_id}", 86400)
+    key = "ams_open_clicks:#{email_log.campaign_id}"
+    # Use Rails.cache Redis connection pool instead of creating new connections
+    Rails.cache.redis.with do |redis|
+      redis.sadd(key, { email: email_log.recipient, url: url }.to_json)
+      redis.expire(key, 86400)
+    end
   rescue StandardError => e
     Rails.logger.error "AMS buffer push error: #{e.message}"
-  ensure
-    redis&.close
   end
 
   def verify_postal_signature
@@ -317,9 +314,13 @@ class Api::V1::WebhooksController < Api::V1::ApplicationController
   end
 
   def load_public_key
+    # Cache public key in class variable (loaded once per process, not per request)
+    @@postal_public_key_cache ||= load_public_key_from_source
+  end
+
+  def load_public_key_from_source
     file_path = ENV.fetch('POSTAL_WEBHOOK_PUBLIC_KEY_FILE', nil)
 
-    # Fallback: read PEM string from env if file path is empty
     if file_path.blank?
       pem = ENV['POSTAL_WEBHOOK_PUBLIC_KEY'].to_s.strip
       if pem.present?
@@ -344,7 +345,7 @@ class Api::V1::WebhooksController < Api::V1::ApplicationController
     end
 
     key = OpenSSL::PKey.read(pem)
-    Rails.logger.info "Postal public key loaded successfully from #{file_path}"
+    Rails.logger.info "Postal public key loaded and cached from #{file_path}"
     key
   rescue OpenSSL::PKey::PKeyError => e
     Rails.logger.error "Invalid Postal public key format: #{e.class.name} - #{e.message}"

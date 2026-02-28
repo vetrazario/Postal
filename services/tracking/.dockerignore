@@ -1,0 +1,12 @@
+.git
+.github
+.gitignore
+tmp/
+log/*.log
+spec/
+test/
+docs/
+*.md
+.rspec
+coverage/
+.env*

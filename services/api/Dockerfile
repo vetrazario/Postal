@@ -1,56 +1,74 @@
 # ===========================================
 # EMAIL SENDER API
-# Dockerfile
+# Dockerfile — multi-stage build
 # ===========================================
 
-FROM ruby:3.2-slim
+# ---- Stage 1: Build ----
+FROM ruby:3.2-slim AS builder
 
-# Установка зависимостей (Docker CLI не ставим — рестарт сервисов отключён в коде, делается вручную на хосте)
 RUN apt-get update -qq && \
     apt-get install -y --no-install-recommends \
         build-essential \
         libpq-dev \
         libyaml-dev \
         libffi-dev \
-        nodejs \
-        curl \
+        libjemalloc2 \
         git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY Gemfile Gemfile.lock ./
+
+RUN bundle config set --local without 'development test' && \
+    bundle config set --local deployment 'true' && \
+    bundle install --jobs 4 --retry 3 && \
+    rm -rf /usr/local/bundle/cache/*.gem && \
+    find /usr/local/bundle/gems/ -name "*.c" -delete && \
+    find /usr/local/bundle/gems/ -name "*.o" -delete
+
+COPY . .
+
+# ---- Stage 2: Production ----
+FROM ruby:3.2-slim
+
+# Runtime deps only (no build-essential, no git, no nodejs)
+RUN apt-get update -qq && \
+    apt-get install -y --no-install-recommends \
+        libpq5 \
+        libyaml-0-2 \
+        libffi8 \
+        libjemalloc2 \
+        curl \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Рабочая директория
+# Use jemalloc for better memory management (reduces fragmentation ~30%)
+ENV LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+ENV MALLOC_CONF="dirty_decay_ms:1000,narenas:2,background_thread:true"
+
+# Ruby memory optimizations
+ENV RUBY_GC_HEAP_INIT_SLOTS=600000
+ENV RUBY_GC_HEAP_FREE_SLOTS_MIN_RATIO=0.20
+ENV RUBY_GC_HEAP_FREE_SLOTS_GOAL_RATIO=0.40
+ENV RUBY_GC_HEAP_FREE_SLOTS_MAX_RATIO=0.65
+
 WORKDIR /app
 
-# Копирование Gemfile
-COPY Gemfile Gemfile.lock ./
+# Copy bundled gems and app from builder
+COPY --from=builder /usr/local/bundle /usr/local/bundle
+COPY --from=builder /app /app
 
-# Установка gems
-RUN bundle config set --local without 'development test' && \
-    bundle install --jobs 4 --retry 3
-
-# Копирование приложения
-COPY . .
-
-# Precompile assets (если есть)
-# RUN bundle exec rails assets:precompile
-
-# Create necessary directories
 RUN mkdir -p tmp/pids log
 
-# Copy and set permissions for entrypoint script
 COPY docker-entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
-# Порт
 EXPOSE 3000
 
-# Healthcheck
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD curl -f http://localhost:3000/api/v1/health || exit 1
 
-# Entrypoint
 ENTRYPOINT ["docker-entrypoint.sh"]
 
-# Запуск
 CMD ["bundle", "exec", "puma", "-C", "config/puma.rb"]
-

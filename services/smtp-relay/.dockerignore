@@ -1,0 +1,11 @@
+.git
+.github
+.gitignore
+node_modules/
+logs/
+*.md
+.env*
+tests/
+__tests__/
+jest.config.*
+.npmrc

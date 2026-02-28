@@ -14,16 +14,20 @@ class AmsOpenClicksSyncJob < ApplicationJob
     end
 
     client = build_ams_client
-    redis = Redis.new(url: ENV.fetch('REDIS_URL', 'redis://redis:6379/0'))
 
-    keys = redis.keys(REDIS_KEY_PATTERN)
-
-    keys.each do |key|
-      campaign_id = key.sub('ams_open_clicks:', '')
-      flush_campaign(redis, client, campaign_id, key)
+    # Use connection pool instead of creating new Redis connections
+    # Use SCAN instead of KEYS to avoid blocking Redis (O(1) per iteration vs O(n))
+    Rails.cache.redis.with do |redis|
+      cursor = "0"
+      loop do
+        cursor, keys = redis.scan(cursor, match: REDIS_KEY_PATTERN, count: 100)
+        keys.each do |key|
+          campaign_id = key.sub('ams_open_clicks:', '')
+          flush_campaign(redis, client, campaign_id, key)
+        end
+        break if cursor == "0"
+      end
     end
-
-    redis.close
   rescue StandardError => e
     Rails.logger.error "AmsOpenClicksSyncJob error: #{e.message}"
   ensure

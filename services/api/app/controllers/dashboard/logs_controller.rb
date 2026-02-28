@@ -236,18 +236,19 @@ module Dashboard
     private
 
     def calculate_filter_stats(logs_relation)
-      # Use unscoped to get totals from filtered relation
+      # Single GROUP BY query (replaces 8 separate COUNT queries)
       base = logs_relation.unscope(:limit, :offset)
+      counts = base.group(:status).count
 
       {
-        total: base.count,
-        queued: base.where(status: 'queued').count,
-        processing: base.where(status: 'processing').count,
-        sent: base.where(status: 'sent').count,
-        delivered: base.where(status: 'delivered').count,
-        bounced: base.where(status: 'bounced').count,
-        failed: base.where(status: 'failed').count,
-        complained: base.where(status: 'complained').count
+        total: counts.values.sum,
+        queued: counts['queued'] || 0,
+        processing: counts['processing'] || 0,
+        sent: counts['sent'] || 0,
+        delivered: counts['delivered'] || 0,
+        bounced: counts['bounced'] || 0,
+        failed: counts['failed'] || 0,
+        complained: counts['complained'] || 0
       }
     end
   end

@@ -43,17 +43,17 @@ class Api::V1::StatsController < Api::V1::ApplicationController
   end
 
   def calculate_stats(base_query, date_from, date_to)
-    # Summary statistics
-    total_sent = base_query.count
-    total_delivered = base_query.where(status: 'delivered').count
-    total_bounced = base_query.where(status: 'bounced').count
-    total_failed = base_query.where(status: 'failed').count
-    total_complained = base_query.where(status: 'complained').count
+    # Single GROUP BY for status counts (replaces 5 separate COUNT queries)
+    status_counts = base_query.group(:status).count
+    total_sent = status_counts.values.sum
+    total_delivered = status_counts['delivered'] || 0
+    total_bounced = status_counts['bounced'] || 0
+    total_failed = status_counts['failed'] || 0
+    total_complained = status_counts['complained'] || 0
 
-    # Tracking events for the period
-    email_log_ids = base_query.pluck(:id)
-    total_opened = TrackingEvent.where(email_log_id: email_log_ids, event_type: 'open').count
-    total_clicked = TrackingEvent.where(email_log_id: email_log_ids, event_type: 'click').count
+    # Use subquery instead of pluck(:id) to avoid loading all IDs into memory
+    total_opened = TrackingEvent.where(email_log_id: base_query.select(:id), event_type: 'open').count
+    total_clicked = TrackingEvent.where(email_log_id: base_query.select(:id), event_type: 'click').count
 
     # Calculate rates
     delivery_rate = total_sent > 0 ? (total_delivered.to_f / total_sent * 100).round(2) : 0.0

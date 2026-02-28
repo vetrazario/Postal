@@ -19,25 +19,27 @@ services:
       POSTGRES_INITDB_ARGS: "-E UTF8"
     command: >
       postgres
-      -c shared_buffers=128MB
-      -c effective_cache_size=256MB
-      -c maintenance_work_mem=64MB
+      -c shared_buffers=96MB
+      -c effective_cache_size=192MB
+      -c maintenance_work_mem=32MB
       -c checkpoint_completion_target=0.9
-      -c wal_buffers=16MB
+      -c wal_buffers=4MB
       -c default_statistics_target=100
       -c random_page_cost=1.1
       -c effective_io_concurrency=200
       -c work_mem=4MB
-      -c min_wal_size=1GB
-      -c max_wal_size=2GB
+      -c min_wal_size=256MB
+      -c max_wal_size=1GB
+      -c huge_pages=off
+      -c max_connections=30
     volumes:
       - postgres_data:/var/lib/postgresql/data
     deploy:
       resources:
         limits:
-          memory: 350M
+          memory: 280M
         reservations:
-          memory: 200M
+          memory: 150M
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U email_sender -d email_sender"]
       interval: 10s
@@ -54,22 +56,24 @@ services:
     command: >
       redis-server
       --appendonly yes
-      --maxmemory 192mb
+      --maxmemory 128mb
       --maxmemory-policy allkeys-lru
+      --save 900 1
+      --save 300 10
     volumes:
       - redis_data:/data
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: 180M
         reservations:
           memory: 64M
     healthcheck:
       test: ["CMD", "redis-cli", "-h", "127.0.0.1", "ping"]
-      interval: 10s
+      interval: 15s
       timeout: 5s
-      retries: 8
-      start_period: 45s
+      retries: 5
+      start_period: 20s
     networks:
       - backend
 
@@ -83,18 +87,19 @@ services:
       MYSQL_USER: postal
       MYSQL_PASSWORD: ${MARIADB_PASSWORD}
     command: >
-      --innodb-buffer-pool-size=200M
-      --max-connections=50
+      --innodb-buffer-pool-size=128M
+      --max-connections=30
       --query-cache-size=0
       --query-cache-type=0
+      --innodb-log-file-size=32M
     volumes:
       - mariadb_data:/var/lib/mysql
     deploy:
       resources:
         limits:
-          memory: 300M
+          memory: 230M
         reservations:
-          memory: 200M
+          memory: 150M
     healthcheck:
       test: ["CMD-SHELL", "healthcheck.sh --connect --innodb_initialized"]
       interval: 10s
@@ -105,7 +110,7 @@ services:
       - backend
 
   rabbitmq:
-    image: rabbitmq:3-management-alpine
+    image: rabbitmq:3-alpine
     container_name: mq
     restart: unless-stopped
     environment:
@@ -117,9 +122,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 200M
+          memory: 150M
         reservations:
-          memory: 100M
+          memory: 80M
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "check_running"]
       interval: 30s
@@ -185,9 +190,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 400M
+          memory: 320M
         reservations:
-          memory: 250M
+          memory: 200M
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3000/api/v1/health"]
       interval: 30s
@@ -268,9 +273,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 150M
+          memory: 120M
         reservations:
-          memory: 100M
+          memory: 70M
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:3001/health || exit 1"]
       interval: 30s
@@ -393,9 +398,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 300M
+          memory: 180M
         reservations:
-          memory: 150M
+          memory: 80M
     healthcheck:
       test: ["CMD-SHELL", "nc -z localhost 587 || exit 1"]
       interval: 30s
